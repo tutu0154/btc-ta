@@ -1,0 +1,169 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>BTC 自动技术分析</title>
+<style>
+body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; max-width: 800px; margin: 20px auto; padding: 0 15px; background: #0f0f0f; color: #e0e0e0; }
+h1 { text-align: center; color: #f0b90b; }
+button { background: #f0b90b; color: #000; border: none; padding: 12px 24px; font-size: 16px; border-radius: 6px; cursor: pointer; display: block; margin: 20px auto; }
+button:hover { background: #d4a00a; }
+#report { white-space: pre-wrap; background: #1a1a1a; padding: 15px; border-radius: 8px; font-size: 14px; line-height: 1.6; margin-top: 10px; }
+.loading { text-align: center; color: #888; }
+.error { color: #ff6b6b; }
+</style>
+</head>
+<body>
+<h1>BTC 自动技术分析</h1>
+<p style="text-align:center;color:#aaa;">无需服务器 · 浏览器直接运行 · 数据来自 OKX 公开接口</p>
+<button onclick="runAnalysis()">开始分析 BTC-USDT</button>
+<div id="report"><div class="loading">点击按钮开始抓取数据...</div></div>
+
+<script>
+const BASE = "https://www.okx.com/api/v5";
+
+async function fetchJSON(url) {
+  const r = await fetch(url);
+  if (!r.ok) throw new Error(r.status);
+  return r.json();
+}
+
+async function getTicker(inst) {
+  const data = await fetchJSON(`${BASE}/market/ticker?instId=${inst}`);
+  if (data.code !== "0") throw new Error(data.msg);
+  return data.data[0];
+}
+
+async function getCandles(inst, bar, limit = 100) {
+  const data = await fetchJSON(`${BASE}/market/candles?instId=${inst}&bar=${bar}&limit=${limit}`);
+  if (data.code !== "0") throw new Error(data.msg);
+  return data.data.reverse().map(c => c.map((v, i) => i === 0 ? v : parseFloat(v)));
+}
+
+function sma(vals, p) {
+  if (vals.length < p) return null;
+  return vals.slice(-p).reduce((a, b) => a + b, 0) / p;
+}
+
+function ema(vals, p) {
+  if (vals.length < p) return null;
+  const k = 2 / (p + 1);
+  let e = vals.slice(0, p).reduce((a, b) => a + b, 0) / p;
+  for (let i = p; i < vals.length; i++) e = (vals[i] - e) * k + e;
+  return e;
+}
+
+function rsi(vals, p = 14) {
+  if (vals.length < p + 1) return null;
+  let gains = 0, losses = 0;
+  for (let i = 1; i <= p; i++) {
+    const d = vals[i] - vals[i - 1];
+    if (d > 0) gains += d; else losses -= d;
+  }
+  let ag = gains / p, al = losses / p;
+  for (let i = p + 1; i < vals.length; i++) {
+    const d = vals[i] - vals[i - 1];
+    ag = (ag * (p - 1) + Math.max(d, 0)) / p;
+    al = (al * (p - 1) + Math.max(-d, 0)) / p;
+  }
+  if (al === 0) return 100;
+  const rs = ag / al;
+  return 100 - 100 / (1 + rs);
+}
+
+function bollinger(vals, p = 20) {
+  if (vals.length < p) return [null, null, null];
+  const s = vals.slice(-p);
+  const mid = s.reduce((a, b) => a + b, 0) / p;
+  const variance = s.reduce((a, b) => a + (b - mid) ** 2, 0) / p;
+  const std = Math.sqrt(variance);
+  return [mid + 2 * std, mid, mid - 2 * std];
+}
+
+function analyze(name, candles) {
+  if (candles.length < 50) return `【${name}】数据不足\n`;
+  const closes = candles.map(c => c[4]);
+  const current = closes[closes.length - 1];
+  const sma20 = sma(closes, 20);
+  const sma50 = sma(closes, 50);
+  const ema12 = ema(closes, 12);
+  const ema26 = ema(closes, 26);
+  const rsi14 = rsi(closes);
+  const [bbU, bbM, bbL] = bollinger(closes);
+
+  let lines = [`【${name} 周期分析】当前价: ${current.toLocaleString()}`];
+  let trend = "震荡";
+  if (sma20 && sma50) {
+    if (current > sma20 && sma20 > sma50) trend = "强势多头";
+    else if (current > sma20 && current > sma50) trend = "多头";
+    else if (current < sma20 && sma20 < sma50) trend = "强势空头";
+    else if (current < sma20 && current < sma50) trend = "空头";
+  }
+  lines.push(`趋势判断: ${trend}`);
+  if (sma20) lines.push(`  SMA20: ${sma20.toFixed(1)}  |  SMA50: ${sma50 ? sma50.toFixed(1) : "N/A"}`);
+  if (ema12 && ema26) lines.push(`  EMA12: ${ema12.toFixed(1)}  EMA26: ${ema26.toFixed(1)} (${ema12 > ema26 ? "金叉" : "死叉"})`);
+  if (rsi14 != null) {
+    let s = "中性";
+    if (rsi14 > 70) s = "超买区域，警惕回调";
+    else if (rsi14 > 60) s = "偏强，但未极端";
+    else if (rsi14 < 30) s = "超卖区域，可能反弹";
+    else if (rsi14 < 40) s = "偏弱";
+    lines.push(`RSI(14): ${rsi14.toFixed(1)} → ${s}`);
+  }
+  if (bbU) {
+    let s = current > bbU ? "突破上轨，强势但可能过热" :
+            current < bbL ? "跌破下轨，弱势但可能超卖" :
+            current > bbM ? "运行于中轨之上，偏强" : "运行于中轨之下，偏弱";
+    lines.push(`布林带: 上${bbU.toFixed(0)} 中${bbM.toFixed(0)} 下${bbL.toFixed(0)} → ${s}`);
+  }
+  return lines.join("\n") + "\n";
+}
+
+async function runAnalysis() {
+  const el = document.getElementById("report");
+  el.innerHTML = '<div class="loading">正在抓取数据，请稍候...</div>';
+  try {
+    const inst = "BTC-USDT";
+    const ticker = await getTicker(inst);
+    const last = parseFloat(ticker.last);
+    const open24 = parseFloat(ticker.open24h);
+    const chg = ((last - open24) / open24 * 100).toFixed(2);
+    const dir = chg >= 0 ? "上涨" : "下跌";
+
+    const frames = [["15分钟", "15m"], ["1小时", "1H"], ["4小时", "4H"], ["日线", "1D"]];
+    let analyses = "";
+    for (const [name, bar] of frames) {
+      try {
+        const candles = await getCandles(inst, bar);
+        analyses += analyze(name, candles) + "\n";
+      } catch (e) {
+        analyses += `【${name}】获取失败: ${e.message}\n\n`;
+      }
+    }
+
+    const now = new Date().toLocaleString("zh-CN");
+    const report = `
+============================================================
+  ${inst} 自动技术分析报告
+  生成时间: ${now}
+============================================================
+当前价格: ${last.toLocaleString()} USDT
+24小时: ${dir} ${Math.abs(chg)}%  |  高 ${parseFloat(ticker.high24h).toLocaleString()}  低 ${parseFloat(ticker.low24h).toLocaleString()}
+
+${analyses}
+------------------------------------------------------------
+【综合观察提示】
+以上为客观技术指标计算结果，仅供参考，不构成任何投资建议。
+技术分析有滞后性，实际交易请结合仓位管理与个人判断。
+建议：观察为主，等待明确信号再行动。
+============================================================
+`;
+    el.textContent = report;
+  } catch (e) {
+    el.innerHTML = `<div class="error">出错了：${e.message}<br>请检查网络后重试。</div>`;
+  }
+}
+</script>
+</body>
+</html>
